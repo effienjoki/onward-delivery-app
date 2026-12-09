@@ -1,0 +1,13 @@
+# ==================== BUILD OUTPUT (recreated by every build) ====================
+.aws-sam/
+target/
+
+# ==================== EDITOR SETTINGS ====================
+.idea/
+*.iml
+.vscode/
+
+# ==================== FILES THAT COULD HOLD SECRETS ====================
+.env
+*.pem
+*.key

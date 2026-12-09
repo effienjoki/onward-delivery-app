@@ -1,0 +1,27 @@
+version = 0.1
+
+# ==================== TEST : Ireland (eu-west-1) ====================
+
+[test.global.parameters]
+stack_name = "onward-test-delivery"
+region = "eu-west-1"
+
+[test.deploy.parameters]
+confirm_changeset = true
+resolve_s3 = true
+s3_prefix = "onward-test-delivery"
+parameter_overrides = "Env=test DeletionProtection=false"
+tags = "Project=onward Owner=\"Effie Njoki\" Environment=test"
+
+# ==================== PROD : Frankfurt (eu-central-1) ====================
+
+[prod.global.parameters]
+stack_name = "onward-prod-delivery"
+region = "eu-central-1"
+
+[prod.deploy.parameters]
+confirm_changeset = true
+resolve_s3 = true
+s3_prefix = "onward-prod-delivery"
+parameter_overrides = "Env=prod DeletionProtection=true"
+tags = "Project=onward Owner=\"Effie Njoki\" Environment=prod"

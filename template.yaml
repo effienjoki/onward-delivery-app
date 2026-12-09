@@ -1,0 +1,48 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Onward Logistics - order to doorstep delivery app
+
+# ==================== PARAMETERS (filled in from samconfig.toml) ====================
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [test, prod]
+    Description: Environment name. Every resource name is built from it (onward-<env>-<purpose>).
+
+  DeletionProtection:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: Blocks deleting the data tables. "Off" in test so the stack can be torn down, but "on" in prod.
+
+Resources:
+
+  # ==================== ORDERS PART (step 1) ====================
+
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-orders
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: # keyfield types
+        - AttributeName: orderId
+          AttributeType: S
+        - AttributeName: customerId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: byCustomer
+          KeySchema:
+            - AttributeName: customerId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: !Ref DeletionProtection
