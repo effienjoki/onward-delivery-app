@@ -29,6 +29,12 @@ Run in PowerShell from the repo folder, signed in with `aws login`. Shown for **
 sam pipeline bootstrap --stage test --region eu-west-1 --permissions-provider oidc --cicd-provider github-actions --oidc-provider github-actions --oidc-provider-url https://token.actions.githubusercontent.com --oidc-client-id sts.amazonaws.com --github-org effienjoki --github-repo onward-delivery-app --deployment-branch main --no-create-image-repository --no-interactive --no-confirm-changeset
 ```
 
+**1b. Match GitHub's sign-in name.** GitHub now identifies this repo by its owner and repo IDs (`repo:effienjoki@330395797/onward-delivery-app@1490496343:ref:refs/heads/main`), but the bootstrap role expects the old name without IDs. Replace the role's trust policy (`<PipelineExecutionRole name>` from step 2):
+
+```powershell
+aws iam update-assume-role-policy --role-name <PipelineExecutionRole name> --policy-document file://pipeline/github-trust-policy.json
+```
+
 **2. Read the bootstrap outputs** (bucket and the two role ARNs):
 
 ```powershell
