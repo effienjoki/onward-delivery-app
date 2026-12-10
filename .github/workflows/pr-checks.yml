@@ -1,0 +1,40 @@
+name: PR checks
+
+# Checks every pull request before it can reach main.
+# Needs no AWS access: it only reads the files in the repo.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up SAM CLI
+        uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      # ==================== APP TEMPLATE ====================
+
+      - name: Check template.yaml
+        run: sam validate --lint --config-env test
+
+      # ==================== PIPELINE TEMPLATE ====================
+
+      - name: Check pipeline/pipeline.yaml
+        run: |
+          pip install 'cfn-lint>=1,<2'
+          cfn-lint pipeline/pipeline.yaml
+
+      # ==================== PIPELINE SETTINGS SCRIPT ====================
+
+      - name: Check samconfig.toml converts for the pipeline
+        run: python3 pipeline/make_template_config.py test && cat template-config.json

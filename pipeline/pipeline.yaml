@@ -1,0 +1,261 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Onward Logistics - delivery pipeline (S3 source -> CloudFormation deploy, no build stage)
+
+# How a change reaches AWS:
+#   1. GitHub Actions builds the app, packages it, and uploads source.zip to the SOURCE bucket.
+#   2. S3 tells EventBridge "a new source.zip arrived".
+#   3. EventBridge starts this pipeline.
+#   4. The pipeline creates a change set for the app stack, then executes it.
+#
+# One-time setup (run once per environment, in this order):
+#   a. sam pipeline bootstrap   -> artifacts bucket, GitHub role (OIDC), CloudFormation role
+#   b. deploy this template     -> stack onward-<env>-pipeline
+# The exact commands are in README.md.
+
+# ==================== PARAMETERS ====================
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [test, prod]
+    Description: Environment this pipeline deploys. Every name is built from it.
+
+  GitHubRoleArn:
+    Type: String
+    Description: Role GitHub Actions signs in with (PipelineExecutionRole from sam pipeline bootstrap).
+
+  CloudFormationRoleArn:
+    Type: String
+    Description: Role CloudFormation uses to build the app (CloudFormationExecutionRole from sam pipeline bootstrap).
+
+Resources:
+
+  # ==================== SOURCE BUCKET (what the pipeline deploys) ====================
+
+  # GitHub Actions uploads source.zip here. Every upload starts the pipeline.
+  SourceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub onward-${Env}-pipeline-source-${AWS::AccountId}
+      VersioningConfiguration:
+        Status: Enabled                      # CodePipeline requires it; also keeps old builds for rollback
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true           # S3 announces new uploads to EventBridge
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: delete-old-builds
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30             # old source.zip versions are deleted after 30 days
+
+  # Only the GitHub role may upload, and only over HTTPS.
+  SourceBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SourceBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: GitHubUploadsSource
+            Effect: Allow
+            Principal:
+              AWS: !Ref GitHubRoleArn
+            Action: s3:PutObject
+            Resource: !Sub ${SourceBucket.Arn}/source.zip
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt SourceBucket.Arn
+              - !Sub ${SourceBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # ==================== PIPELINE ARTIFACT BUCKET (CodePipeline's own working files) ====================
+
+  # CodePipeline copies source.zip here between stages. Nothing here is needed after a run.
+  PipelineArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub onward-${Env}-pipeline-artifacts-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: delete-after-30-days
+            Status: Enabled
+            ExpirationInDays: 30
+
+  # ==================== PIPELINE ====================
+
+  # Two stages only: Source and Deploy. No build stage: GitHub Actions already built the app.
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Sub onward-${Env}-pipeline
+      PipelineType: V2                       # billed per minute of use, $0 when idle
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref PipelineArtifactBucket
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: TakeSourceZip
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: S3
+                Version: '1'
+              Configuration:
+                S3Bucket: !Ref SourceBucket
+                S3ObjectKey: source.zip
+                PollForSourceChanges: false  # EventBridge starts the pipeline instead of polling
+              OutputArtifacts:
+                - Name: SourceOutput
+
+        - Name: Deploy
+          Actions:
+            # Step 1: work out what will change, without changing anything yet.
+            - Name: CreateChangeSet
+              RunOrder: 1
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: '1'
+              Configuration:
+                ActionMode: CHANGE_SET_REPLACE
+                StackName: !Sub onward-${Env}-delivery
+                ChangeSetName: !Sub onward-${Env}-delivery-changeset
+                TemplatePath: SourceOutput::packaged.yaml
+                TemplateConfiguration: SourceOutput::template-config.json
+                Capabilities: CAPABILITY_IAM,CAPABILITY_AUTO_EXPAND
+                RoleArn: !Ref CloudFormationRoleArn
+              InputArtifacts:
+                - Name: SourceOutput
+
+            # Step 2: apply the change set.
+            - Name: ExecuteChangeSet
+              RunOrder: 2
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: '1'
+              Configuration:
+                ActionMode: CHANGE_SET_EXECUTE
+                StackName: !Sub onward-${Env}-delivery
+                ChangeSetName: !Sub onward-${Env}-delivery-changeset
+
+  # What the pipeline itself is allowed to do.
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub onward-${Env}-pipeline-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-pipeline
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadSource
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:GetBucketVersioning
+                  - s3:GetBucketLocation
+                Resource:
+                  - !GetAtt SourceBucket.Arn
+                  - !Sub ${SourceBucket.Arn}/*
+              - Sid: UseArtifactBucket
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:GetBucketLocation
+                Resource:
+                  - !GetAtt PipelineArtifactBucket.Arn
+                  - !Sub ${PipelineArtifactBucket.Arn}/*
+              - Sid: DeployAppStack
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/onward-${Env}-delivery/*
+              - Sid: HandRoleToCloudFormation
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Ref CloudFormationRoleArn
+
+  # ==================== TRIGGER (new source.zip -> start pipeline) ====================
+
+  SourceUploadedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub onward-${Env}-pipeline-trigger
+      Description: Starts the pipeline when GitHub Actions uploads a new source.zip
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name: [!Ref SourceBucket]
+          object:
+            key: [source.zip]
+      Targets:
+        - Id: start-pipeline
+          Arn: !Sub arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+          RoleArn: !GetAtt TriggerRole.Arn
+
+  # Lets EventBridge start this one pipeline, nothing else.
+  TriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub onward-${Env}-pipeline-trigger-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: start-pipeline
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: codepipeline:StartPipelineExecution
+                Resource: !Sub arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+
+# ==================== OUTPUTS (copy these into GitHub repository variables) ====================
+
+Outputs:
+  SourceBucketName:
+    Description: GitHub variable TEST_SOURCE_BUCKET (or PROD_...)
+    Value: !Ref SourceBucket
+  PipelineName:
+    Description: The pipeline in the CodePipeline console
+    Value: !Ref Pipeline

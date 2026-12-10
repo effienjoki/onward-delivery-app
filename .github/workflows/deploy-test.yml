@@ -1,0 +1,77 @@
+name: Deploy to test
+
+# Every push to main builds the app and hands it to CodePipeline in AWS.
+# GitHub only builds and uploads. CodePipeline (in AWS) does the deploy.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:            # lets you start it by hand from the Actions tab
+
+permissions:
+  id-token: write               # lets the workflow ask GitHub for an OIDC token (no stored AWS keys)
+  contents: read
+
+concurrency:
+  group: deploy-test
+  cancel-in-progress: false     # never stop a deploy halfway
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+
+      # ==================== GET THE CODE AND TOOLS ====================
+
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Amazon Corretto)
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up SAM CLI
+        uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      # ==================== READ TEST SETTINGS FROM samconfig.toml ====================
+
+      - name: Make template-config.json and read the Region
+        run: echo "REGION=$(python3 pipeline/make_template_config.py test)" >> "$GITHUB_ENV"
+
+      # ==================== SIGN IN TO AWS ====================
+
+      - name: Sign in to AWS with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TEST_PIPELINE_ROLE_ARN }}
+          aws-region: ${{ env.REGION }}
+
+      # ==================== BUILD AND PACKAGE ====================
+
+      - name: Build
+        run: sam build --config-env test
+
+      # Uploads the built code to the artifacts bucket and writes packaged.yaml,
+      # a copy of the template that points at the uploaded code.
+      - name: Package
+        run: >
+          sam package
+          --template-file .aws-sam/build/template.yaml
+          --s3-bucket ${{ vars.TEST_ARTIFACTS_BUCKET }}
+          --s3-prefix onward-test-delivery
+          --region "$REGION"
+          --output-template-file packaged.yaml
+
+      # ==================== HAND OVER TO CODEPIPELINE ====================
+
+      # Uploading source.zip is what starts the pipeline in AWS.
+      - name: Upload source.zip to the pipeline source bucket
+        run: |
+          zip source.zip packaged.yaml template-config.json
+          aws s3 cp source.zip "s3://${{ vars.TEST_SOURCE_BUCKET }}/source.zip"

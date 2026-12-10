@@ -1,6 +1,9 @@
 # ==================== BUILD OUTPUT (recreated by every build) ====================
 .aws-sam/
 target/
+packaged.yaml
+template-config.json
+source.zip
 
 # ==================== EDITOR SETTINGS ====================
 .idea/
