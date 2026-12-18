@@ -20,7 +20,7 @@ parameter_overrides = [
   "DeletionProtection=false",
   "RiderOneEmail=effie.njoki@amalitech.com",
   "RiderTwoEmail=effie.njoki@amalitechtraining.org",
-  "SenderEmail=effie.njoki@amalitechtraining.org",
+  "SenderEmail=effiembuthi@gmail.com",
   "OpsAlertEmail=effie.njoki@amalitechtraining.org",
   "VerifyCustomerEmailsInSes=true",
 ]
@@ -44,7 +44,7 @@ parameter_overrides = [
   "DeletionProtection=true",
   "RiderOneEmail=effie.njoki@amalitech.com",
   "RiderTwoEmail=effie.njoki@amalitechtraining.org",
-  "SenderEmail=effie.njoki@amalitechtraining.org",
+  "SenderEmail=effiembuthi@gmail.com",
   "OpsAlertEmail=effie.njoki@amalitechtraining.org",
   "VerifyCustomerEmailsInSes=false",
 ]
