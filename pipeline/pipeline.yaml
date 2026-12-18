@@ -236,6 +236,7 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:amplify:${AWS::Region}:${AWS::AccountId}:apps/*/branches/main
               - !Sub arn:${AWS::Partition}:amplify:${AWS::Region}:${AWS::AccountId}:apps/*/branches/main/jobs/*
+              - !Sub arn:${AWS::Partition}:amplify:${AWS::Region}:${AWS::AccountId}:apps/*/branches/main/deployments/*
 
   # ==================== TRIGGER (new source.zip -> start pipeline) ====================
 
