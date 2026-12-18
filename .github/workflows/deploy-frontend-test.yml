@@ -64,6 +64,7 @@ jobs:
               --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
           }
           echo "APP_ID=$(output FrontendAppId)" >> "$GITHUB_ENV"
+          mkdir -p frontend/public       # git keeps no empty folders, so make sure it exists
           jq -n \
             --arg apiUrl "$(output ApiUrl)" \
             --arg userPoolId "$(output UserPoolId)" \
