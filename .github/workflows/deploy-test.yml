@@ -10,6 +10,7 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+      - 'evidence/**'
       - 'frontend/**'
       - '.github/workflows/deploy-frontend-test.yml'
   workflow_dispatch:            # lets you start it by hand from the Actions tab
