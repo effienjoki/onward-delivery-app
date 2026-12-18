@@ -1,4 +1,4 @@
-# onward-delivery-app
+﻿# onward-delivery-app
 
 Onward Logistics order-to-doorstep app: serverless and event driven, defined in one AWS SAM template.
 
@@ -9,6 +9,12 @@ failing never stops the rest, and missed work is finished after recovery without
 
 Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
+**Discovery report:** [docs/DISCOVERY.md](docs/DISCOVERY.md) (also as a Word file from the template:
+[docs/Discovery_Report_Week6_Effie_Njoki.docx](docs/Discovery_Report_Week6_Effie_Njoki.docx)). It compares
+a server-based and a serverless event driven approach, lists every component with the options rejected,
+traces a message from order to customer email including failures, and maps each stakeholder requirement
+to the design.
+
 **Architecture diagrams:** 14 draw.io diagrams, one per flow, linked to each other, each with an
 "Open in draw.io" link: [docs/architecture/](docs/architecture/README.md). Start with
 [00 Overview](https://app.diagrams.net/?lightbox=1&edit=_blank#Uhttps%3A%2F%2Fraw.githubusercontent.com%2Feffienjoki%2Fonward-delivery-app%2Fmain%2Fdocs%2Farchitecture%2F00-overview.drawio).
@@ -17,7 +23,7 @@ Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISI
 rider, photo upload, order delivered, customer emailed once after a DLQ redrive), each with what it
 proves, are in [evidence/](evidence/README.md).
 
-## ==================== LIVE ENVIRONMENT (test) ====================
+## Live environment (test)
 
 | What | Where |
 |---|---|
@@ -34,7 +40,7 @@ proves, are in [evidence/](evidence/README.md).
 Every resource is named `onward-test-<purpose>` and tagged `Project=onward`, `Owner=Effie Njoki`,
 `Environment=test`. Prod (Frankfurt) is deployable from the same template and is not running.
 
-## ==================== PROJECT LAYOUT ====================
+## Project layout
 
 | Path | Role |
 |---|---|
@@ -48,7 +54,7 @@ Every resource is named `onward-test-<purpose>` and tagged `Project=onward`, `Ow
 | `.github/workflows/deploy-test.yml` | Backend: test, build, package, upload `source.zip` to S3, which starts the pipeline |
 | `.github/workflows/deploy-frontend-test.yml` | Website: build with the stack's settings and upload to Amplify |
 
-## ==================== HOW AN ORDER MOVES ====================
+## How an order moves
 
 ```
 1 ORDERS           customer -> API -> PlaceOrder -> orders table
@@ -65,14 +71,14 @@ Every resource is named `onward-test-<purpose>` and tagged `Project=onward`, `Ow
 
 Every queue has a dead-letter queue (DLQ) with an alarm; every consumer is idempotent.
 
-## ==================== HOW A CHANGE REACHES AWS ====================
+## How a change reaches AWS
 
 ```
 backend:  git push -> GitHub Actions (test + build + package) -> S3 source bucket -> EventBridge -> CodePipeline -> CloudFormation
 frontend: git push -> GitHub Actions (build with stack outputs) -> Amplify
 ```
 
-## ==================== ONE-TIME SETUP PER ENVIRONMENT ====================
+## One-time setup per environment
 
 Run in PowerShell from the repo folder, signed in with `aws login`. Shown for **test**; for prod use `prod` and `eu-central-1`.
 
@@ -110,7 +116,7 @@ aws cloudformation deploy --template-file pipeline/pipeline.yaml --stack-name on
 
 After that, every push to `main` deploys to test.
 
-## ==================== AFTER THE FIRST FULL DEPLOY ====================
+## After the first full deploy
 
 AWS sends confirmation emails that a person must click once:
 
@@ -127,14 +133,14 @@ stack's `FrontendUrl` output.
 While SES is in its sandbox (test), a new customer also gets an AWS verification email at sign-up
 and must click it before the "delivered" email can reach them.
 
-## ==================== DEMO ====================
+## Demo
 
 1. Open `FrontendUrl`, create a customer account, confirm the code, click the SES verification email.
 2. Place an order. Both rider inboxes get "new order ready for delivery".
 3. Sign in as a rider, open the delivery, upload a JPEG. The delivery disappears from the list.
 4. The customer gets "Your Onward order has been delivered" once, and the order shows **Delivered**.
 
-## ==================== WHEN SOMETHING FAILS ====================
+## When something fails
 
 - **A part is down** (for example SES): its queue holds the work for 7 days; the other parts carry on.
   Once it recovers, the queue drains by itself.
@@ -144,7 +150,7 @@ and must click it before the "delivered" email can reach them.
 - **An event never reached a queue** (`onward-test-events-dlq`): replay it from the event bus archive
   `onward-test-events-archive` (EventBridge console -> Archives -> Start replay).
 
-## ==================== PROD ====================
+## Prod
 
 Prod (Frankfurt) uses the same template with the `prod` values in `samconfig.toml`. It is not deployed;
 to deploy it from the laptop:
