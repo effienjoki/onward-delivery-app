@@ -9,6 +9,23 @@ failing never stops the rest, and missed work is finished after recovery without
 
 Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
+## ==================== LIVE ENVIRONMENT (test) ====================
+
+| What | Where |
+|---|---|
+| **Website** | **https://main.d1kbvlteddknuz.amplifyapp.com** |
+| API | https://ssqa8g8uo4.execute-api.eu-west-1.amazonaws.com |
+| Region | Europe (Ireland) `eu-west-1` |
+| App stack | CloudFormation `onward-test-delivery` (its **Outputs** tab lists every address above) |
+| Pipeline | CodePipeline `onward-test-pipeline` (stack `onward-test-pipeline`) |
+| Logs | CloudWatch log groups `/aws/lambda/onward-test-*`, one per function, JSON, kept 14 days |
+| Alarms | CloudWatch alarms `onward-test-*-dlq-not-empty`, emailed through SNS `onward-test-ops-alerts` |
+| Event bus | EventBridge `onward-test-events`, archive `onward-test-events-archive` |
+| Photos | private S3 bucket `onward-test-delivery-photos-438465164038` |
+
+Every resource is named `onward-test-<purpose>` and tagged `Project=onward`, `Owner=Effie Njoki`,
+`Environment=test`. Prod (Frankfurt) is deployable from the same template and is not running.
+
 ## ==================== PROJECT LAYOUT ====================
 
 | Path | Role |
