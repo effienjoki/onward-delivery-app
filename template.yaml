@@ -71,6 +71,7 @@ Globals:
     Environment:
       Variables:
         JAVA_TOOL_OPTIONS: -XX:+TieredCompilation -XX:TieredStopAtLevel=1   # faster start for short functions
+        ENVIRONMENT: !Ref Env            # test or prod, so code and logs can tell which environment they run in
 
 Resources:
 
