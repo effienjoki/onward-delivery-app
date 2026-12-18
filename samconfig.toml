@@ -10,7 +10,7 @@ region = "eu-west-1"
 confirm_changeset = true
 resolve_s3 = true
 s3_prefix = "onward-test-delivery"
-parameter_overrides = "Env=test DeletionProtection=false"
+parameter_overrides = "Env=test DeletionProtection=false RiderOneEmail=effie.njoki@amalitech.com RiderTwoEmail=effie.njoki@amalitechtraining.org"
 tags = "Project=onward Owner=\"Effie Njoki\" Environment=test"
 
 # ==================== PROD : Frankfurt (eu-central-1) ====================
@@ -23,5 +23,5 @@ region = "eu-central-1"
 confirm_changeset = true
 resolve_s3 = true
 s3_prefix = "onward-prod-delivery"
-parameter_overrides = "Env=prod DeletionProtection=true"
+parameter_overrides = "Env=prod DeletionProtection=true RiderOneEmail=effie.njoki@amalitech.com RiderTwoEmail=effie.njoki@amalitechtraining.org"
 tags = "Project=onward Owner=\"Effie Njoki\" Environment=prod"

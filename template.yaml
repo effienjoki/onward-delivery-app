@@ -15,6 +15,14 @@ Parameters:
     AllowedValues: ['true', 'false']
     Description: Blocks deleting the data tables. "Off" in test so the stack can be torn down, but "on" in prod.
 
+  RiderOneEmail:
+    Type: String
+    Description: Email of the first seeded rider.
+
+  RiderTwoEmail:
+    Type: String
+    Description: Email of the second seeded rider.
+
 Resources:
 
   # ==================== ORDERS PART (step 1) ====================
@@ -46,3 +54,87 @@ Resources:
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
       DeletionProtectionEnabled: !Ref DeletionProtection
+
+  # ==================== SIGN-IN (step 1b) ====================
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub onward-${Env}-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+
+  CustomersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: customers
+      Description: People who sign themselves up and place orders.
+
+  RidersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: riders
+      Description: Seeded delivery riders. No self sign-up.
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub onward-${Env}-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  RiderOne:
+    Type: AWS::Cognito::UserPoolUser
+    Properties:
+      UserPoolId: !Ref UserPool
+      Username: !Ref RiderOneEmail
+      DesiredDeliveryMediums: [EMAIL]
+      UserAttributes:
+        - Name: email
+          Value: !Ref RiderOneEmail
+        - Name: email_verified
+          Value: 'true'
+
+  RiderOneInRidersGroup:
+    Type: AWS::Cognito::UserPoolUserToGroupAttachment
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: !Ref RidersGroup
+      Username: !Ref RiderOne
+
+  RiderTwo:
+    Type: AWS::Cognito::UserPoolUser
+    Properties:
+      UserPoolId: !Ref UserPool
+      Username: !Ref RiderTwoEmail
+      DesiredDeliveryMediums: [EMAIL]
+      UserAttributes:
+        - Name: email
+          Value: !Ref RiderTwoEmail
+        - Name: email_verified
+          Value: 'true'
+
+  RiderTwoInRidersGroup:
+    Type: AWS::Cognito::UserPoolUserToGroupAttachment
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: !Ref RidersGroup
+      Username: !Ref RiderTwo
