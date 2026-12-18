@@ -9,6 +9,10 @@ failing never stops the rest, and missed work is finished after recovery without
 
 Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
+**Architecture diagrams:** 14 draw.io diagrams, one per flow, linked to each other, each with an
+"Open in draw.io" link: [docs/architecture/](docs/architecture/README.md). Start with
+[00 Overview](https://app.diagrams.net/?lightbox=1&edit=_blank#Uhttps%3A%2F%2Fraw.githubusercontent.com%2Feffienjoki%2Fonward-delivery-app%2Fmain%2Fdocs%2Farchitecture%2F00-overview.drawio).
+
 **Evidence:** screenshots of the deployed app working end to end (customer sign-up and orders, seeded
 rider, photo upload, order delivered, customer emailed once after a DLQ redrive), each with what it
 proves, are in [evidence/](evidence/README.md).
