@@ -4,7 +4,7 @@ Screenshots taken on 18 December 2026 against the live test environment
 (**https://main.d1kbvlteddknuz.amplifyapp.com**, stack `onward-test-delivery`, eu-west-1).
 Each one shows a requirement from the brief working in the deployed app, and what made it happen.
 
-## ==================== 1. A customer signs up and places orders ====================
+## 1. A customer signs up and places orders
 
 ![Customer places orders](01-customer-places-orders.png)
 
@@ -16,7 +16,7 @@ Each one shows a requirement from the brief working in the deployed app, and wha
 - Saving the order is all PlaceOrder does. The orders table's stream and the OrderPlaced pipe then
   announced it on the event bus (outbox), which emailed every rider and created the delivery.
 
-## ==================== 2. Riders are seeded, not signed up ====================
+## 2. Riders are seeded, not signed up
 
 ![Rider temporary password email](02-rider-temporary-password-email.png)
 
@@ -28,7 +28,7 @@ Each one shows a requirement from the brief working in the deployed app, and wha
 
 - On first sign-in the site asks the rider to replace the temporary password with their own.
 
-## ==================== 3. The rider sees the delivery and uploads the photo ====================
+## 3. The rider sees the delivery and uploads the photo
 
 ![Rider sees open delivery](04-rider-sees-open-delivery.png)
 
@@ -42,7 +42,7 @@ Each one shows a requirement from the brief working in the deployed app, and wha
   private S3 bucket** `onward-test-delivery-photos-438465164038`. The photo never passed through backend code.
 - S3 reported the upload to a queue, and CompleteDelivery marked the delivery DELIVERED.
 
-## ==================== 4. The customer sees the order delivered ====================
+## 4. The customer sees the order delivered
 
 ![Customer sees delivered](06-customer-sees-delivered.png)
 
@@ -50,7 +50,7 @@ Each one shows a requirement from the brief working in the deployed app, and wha
   part marked the customer's orders **Delivered**. The orders part never read the deliveries table:
   it learned about the delivery only through the event.
 
-## ==================== 5. The customer is emailed once per delivery, after a failure ====================
+## 5. The customer is emailed once per delivery, after a failure
 
 ![Customer delivered emails](07-customer-delivered-emails.png)
 
@@ -70,7 +70,7 @@ Each one shows a requirement from the brief working in the deployed app, and wha
   DMARC policy does not authorise. In production, sending from Onward's own domain, verified in SES
   with DKIM, fixes this.
 
-## ==================== ALSO CONFIRMED ====================
+## Also confirmed
 
 - Both rider inboxes received "Onward: new order ready for delivery" for each order (SNS topic
   `onward-test-rider-alerts`), proving that every rider is emailed when an order is placed.

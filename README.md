@@ -1,4 +1,4 @@
-﻿# onward-delivery-app
+# onward-delivery-app
 
 Onward Logistics order-to-doorstep app: serverless and event driven, defined in one AWS SAM template.
 

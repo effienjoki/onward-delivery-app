@@ -2,7 +2,7 @@
 
 Each decision: what was chosen, why, and what was considered instead.
 
-## ==================== SHAPE OF THE APP ====================
+## Shape of the app
 
 **Four parts, each with its own data, talking only through events.**
 Orders (orders table), rider alerts (rider-alerts table), deliveries (deliveries table and photo
@@ -15,7 +15,7 @@ would reach every part.
 **One SAM template.** The brief asks for it. SAM's `AWS::Serverless::*` types keep the functions,
 their API routes and their queue triggers short.
 
-## ==================== EVENTS AND RELIABILITY ====================
+## Events and reliability
 
 **Outbox through DynamoDB Streams and EventBridge Pipes (stretch goal).**
 PlaceOrder only saves the order. The table's change stream feeds a pipe that publishes OrderPlaced.
@@ -48,7 +48,7 @@ when it sends. Personal data stays in one place.
 events and the functions place it into emails; refusing quotes, backslashes and line breaks at the
 API means no later step can be broken by it.
 
-## ==================== SIGN-IN AND ROLES ====================
+## Sign-in and roles
 
 **Cognito user pool, Lite plan.** Email sign-in, email confirmation, groups and a post-confirmation
 trigger are all in Lite. Essentials adds passwordless and a hosted login page, which this app does
@@ -66,7 +66,7 @@ declares the one group it serves, and a shared base class refuses everyone else 
 function, so the function's role pointing back at the pool would be a circular dependency
 CloudFormation cannot create.
 
-## ==================== PHOTOS ====================
+## Photos
 
 **Presigned PUT to a private bucket.** The rider gets a link valid for 5 minutes that allows one JPEG
 at one key. The photo goes from the browser to S3 and never through Lambda (no 6 MB payload limit,
@@ -77,7 +77,7 @@ order and which rider, so completing the delivery needs no extra lookup.
 deleted; pipeline buckets are build scratch space and expire after 30 days. Photos move to Glacier
 Instant Retrieval after 90 days: same instant access, lower storage price.
 
-## ==================== COMPUTE ====================
+## Compute
 
 **Java 21 managed runtime (Amazon Corretto) on arm64, with SnapStart.**
 Java was assigned. arm64 (Graviton) is about 20% cheaper per millisecond. SnapStart restores a
@@ -91,7 +91,7 @@ Apache and Netty HTTP clients are excluded in favour of the small URL-connection
 **Log groups created by the template, 14-day retention, JSON logs.** Lambda's default log groups
 keep logs forever, which slowly costs money.
 
-## ==================== COST (nothing billed when idle) ====================
+## Cost (nothing billed when idle)
 
 Every compute and messaging service bills per use: Lambda, HTTP API, SQS, SNS, SES, EventBridge,
 Pipes, DynamoDB on-demand, Cognito (free up to 10,000 active users). There is no VPC, NAT gateway,
@@ -100,7 +100,7 @@ backups (PITR on the two business tables only), photos, logs for 14 days, the ev
 Amplify site. The six DLQ alarms fit inside CloudWatch's 10 free alarms. The HTTP API is throttled
 (20 requests/s, bursts of 50) so a runaway client cannot run up the bill.
 
-## ==================== ENVIRONMENTS AND DELIVERY ====================
+## Environments and delivery
 
 **Test in Ireland (deployed), prod in Frankfurt (deployable).** Same template; only `samconfig.toml`
 values differ. Differences are parameters (deletion protection, rider emails, SES sandbox), not
@@ -115,7 +115,7 @@ from `config.json`, written from the stack outputs at deploy time.
 
 **CORS allows only the Amplify site** on both the API and the photo bucket.
 
-## ==================== KNOWN LIMITS ====================
+## Known limits
 
 - SES starts in sandbox: test customers must click an AWS verification email before the "delivered"
   email can reach them. Prod needs SES production access before go-live.
