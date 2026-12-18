@@ -119,6 +119,10 @@ from `config.json`, written from the stack outputs at deploy time.
 
 - SES starts in sandbox: test customers must click an AWS verification email before the "delivered"
   email can reach them. Prod needs SES production access before go-live.
+- The customer-alert function may call `ses:SendEmail` on any identity in its own account and Region
+  (`identity/*`). In the sandbox SES authorises against every recipient's identity as well as the
+  sender's, so naming only the sender identity refused the emails (seen in testing). The From address
+  is fixed in code by the `SENDER_EMAIL` setting.
 - SNS email subscriptions must be confirmed by each rider once.
 - A presigned PUT cannot cap file size; the site refuses files over 10 MB and the link lasts 5 minutes.
 - The CloudFormation role from `sam pipeline bootstrap` is broad (it can create anything). It is only

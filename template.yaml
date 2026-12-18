@@ -1041,10 +1041,12 @@ Resources:
             - Effect: Allow
               Action: cognito-idp:ListUsers      # looks up the customer's email by their user ID
               Resource: !GetAtt UserPool.Arn
-            # Sending is allowed from the one verified sender address only.
+            # In the SES sandbox, AWS checks SendEmail against the sender's identity AND every
+            # recipient's identity, so the sender alone is not enough. Scoped to identities in this
+            # account and Region; the From address is fixed by the SENDER_EMAIL setting in code.
             - Effect: Allow
               Action: ses:SendEmail
-              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
