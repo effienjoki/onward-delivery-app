@@ -1,0 +1,5 @@
+{
+  "apiUrl": "https://abc123.execute-api.eu-west-1.amazonaws.com",
+  "userPoolId": "eu-west-1_XXXXXXXXX",
+  "userPoolClientId": "xxxxxxxxxxxxxxxxxxxxxxxxxx"
+}

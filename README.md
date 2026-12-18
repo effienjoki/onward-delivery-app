@@ -2,21 +2,49 @@
 
 Onward Logistics order-to-doorstep app: serverless and event driven, defined in one AWS SAM template.
 
+Customers sign up and place orders. Every rider is emailed. A rider completes a delivery by
+uploading a photo straight to private S3. The customer is emailed once when it is delivered.
+Each part keeps its own data and hears about the others only through events, so one part
+failing never stops the rest, and missed work is finished after recovery without duplicates.
+
+Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISIONS.md).
+
 ## ==================== PROJECT LAYOUT ====================
 
 | Path | Role |
 |---|---|
-| `template.yaml` | The app: every table, function, queue and topic, for every environment |
+| `template.yaml` | The app: every table, function, queue, topic and the Amplify app, for every environment |
 | `samconfig.toml` | Everything that differs between test (Ireland) and prod (Frankfurt) |
+| `backend/` | Java 21 Lambda functions (one Maven project, one package per part) |
+| `frontend/` | The website (Vite + Amplify Auth), hosted on Amplify |
 | `pipeline/pipeline.yaml` | The delivery pipeline: S3 source -> CloudFormation deploy (no build stage) |
 | `pipeline/make_template_config.py` | Turns one environment's samconfig.toml settings into the pipeline's parameter file |
-| `.github/workflows/pr-checks.yml` | Checks every pull request (templates and settings) |
-| `.github/workflows/deploy-test.yml` | On push to main: build, package, upload `source.zip` to S3, which starts the pipeline |
+| `.github/workflows/pr-checks.yml` | Checks every pull request: templates, settings, backend tests, website build |
+| `.github/workflows/deploy-test.yml` | Backend: test, build, package, upload `source.zip` to S3, which starts the pipeline |
+| `.github/workflows/deploy-frontend-test.yml` | Website: build with the stack's settings and upload to Amplify |
+
+## ==================== HOW AN ORDER MOVES ====================
+
+```
+1 ORDERS           customer -> API -> PlaceOrder -> orders table
+                   orders stream -> pipe -> event bus: OrderPlaced
+2 RIDER ALERTS     OrderPlaced -> queue -> RiderAlert -> SNS -> every rider's inbox
+3 DELIVERIES       OrderPlaced -> queue -> RecordDelivery -> deliveries table (AWAITING_PHOTO)
+                   rider -> API -> CreatePhotoUploadUrl -> presigned URL
+                   rider's browser -> PUT photo -> private S3 bucket
+                   S3 -> queue -> CompleteDelivery -> deliveries table (DELIVERED)
+                   deliveries stream -> pipe -> event bus: OrderDelivered
+4 CUSTOMER ALERTS  OrderDelivered -> queue -> CustomerAlert -> SES -> customer's inbox
+5 ORDERS           OrderDelivered -> queue -> MarkOrderDelivered -> orders table (DELIVERED)
+```
+
+Every queue has a dead-letter queue (DLQ) with an alarm; every consumer is idempotent.
 
 ## ==================== HOW A CHANGE REACHES AWS ====================
 
 ```
-git push -> GitHub Actions (build + package) -> S3 source bucket -> EventBridge -> CodePipeline -> CloudFormation -> stack onward-test-delivery
+backend:  git push -> GitHub Actions (test + build + package) -> S3 source bucket -> EventBridge -> CodePipeline -> CloudFormation
+frontend: git push -> GitHub Actions (build with stack outputs) -> Amplify
 ```
 
 ## ==================== ONE-TIME SETUP PER ENVIRONMENT ====================
@@ -41,7 +69,7 @@ aws iam update-assume-role-policy --role-name <PipelineExecutionRole name> --pol
 aws cloudformation describe-stacks --stack-name aws-sam-cli-managed-test-pipeline-resources --region eu-west-1 --query "Stacks[0].Outputs" --output table
 ```
 
-**3. Deploy the pipeline stack**, pasting the two role ARNs from step 2:
+**3. Deploy the pipeline stack**, pasting the two role ARNs from step 2. Run it again whenever `pipeline/pipeline.yaml` changes:
 
 ```powershell
 aws cloudformation deploy --template-file pipeline/pipeline.yaml --stack-name onward-test-pipeline --region eu-west-1 --capabilities CAPABILITY_NAMED_IAM --parameter-overrides Env=test GitHubRoleArn=<PipelineExecutionRole> CloudFormationRoleArn=<CloudFormationExecutionRole> --tags Project=onward "Owner=Effie Njoki" Environment=test
@@ -56,3 +84,52 @@ aws cloudformation deploy --template-file pipeline/pipeline.yaml --stack-name on
 | `TEST_SOURCE_BUCKET` | `SourceBucketName` output of `onward-test-pipeline` |
 
 After that, every push to `main` deploys to test.
+
+## ==================== AFTER THE FIRST FULL DEPLOY ====================
+
+AWS sends confirmation emails that a person must click once:
+
+| Email | To | Why |
+|---|---|---|
+| "AWS Notification - Subscription Confirmation" (x2) | each rider | lets SNS email them new orders |
+| "AWS Notification - Subscription Confirmation" | `OpsAlertEmail` | lets alarms email when work lands in a DLQ |
+| "Amazon Web Services - Email Address Verification Request" | `SenderEmail` | lets SES send from this address |
+| "Your temporary password" | each rider | first sign-in; the site then asks for a new password |
+
+Then run **Deploy frontend to test** once from the GitHub Actions tab. The site address is the
+stack's `FrontendUrl` output.
+
+While SES is in its sandbox (test), a new customer also gets an AWS verification email at sign-up
+and must click it before the "delivered" email can reach them.
+
+## ==================== DEMO ====================
+
+1. Open `FrontendUrl`, create a customer account, confirm the code, click the SES verification email.
+2. Place an order. Both rider inboxes get "new order ready for delivery".
+3. Sign in as a rider, open the delivery, upload a JPEG. The delivery disappears from the list.
+4. The customer gets "Your Onward order has been delivered" once, and the order shows **Delivered**.
+
+## ==================== WHEN SOMETHING FAILS ====================
+
+- **A part is down** (for example SES): its queue holds the work for 7 days; the other parts carry on.
+  Once it recovers, the queue drains by itself.
+- **Work landed in a DLQ** (an alarm emails `OpsAlertEmail`): fix the cause, then in the SQS console
+  open the `...-dlq` queue and choose **Start DLQ redrive** to send it back. Consumers are idempotent,
+  so redriving never sends a second email.
+- **An event never reached a queue** (`onward-test-events-dlq`): replay it from the event bus archive
+  `onward-test-events-archive` (EventBridge console -> Archives -> Start replay).
+
+## ==================== PROD ====================
+
+Prod (Frankfurt) uses the same template with the `prod` values in `samconfig.toml`. It is not deployed;
+to deploy it from the laptop:
+
+```powershell
+sam build --config-env prod
+```
+
+```powershell
+sam deploy --config-env prod
+```
+
+Before go-live, request SES production access in eu-central-1 (prod sets `VerifyCustomerEmailsInSes=false`).

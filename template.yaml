@@ -2,6 +2,22 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Onward Logistics - order to doorstep delivery app
 
+# How an order moves through the app (each part keeps its own data and
+# learns about the others only through events on the event bus):
+#
+#   1. ORDERS           customer places an order  -> orders table
+#                       orders table stream -> pipe -> event bus: OrderPlaced
+#   2. RIDER ALERTS     OrderPlaced -> queue -> email every rider (SNS)
+#   3. DELIVERIES       OrderPlaced -> queue -> delivery waiting for a photo
+#                       rider uploads the photo straight to S3 (presigned URL)
+#                       S3 -> queue -> delivery marked delivered
+#                       deliveries table stream -> pipe -> event bus: OrderDelivered
+#   4. CUSTOMER ALERTS  OrderDelivered -> queue -> email the customer once (SES)
+#   5. ORDERS           OrderDelivered -> queue -> order marked delivered
+#
+# Every queue has a dead-letter queue (DLQ) and every consumer is idempotent,
+# so a part that is down catches up after recovery without duplicates.
+
 # ==================== PARAMETERS (filled in from samconfig.toml) ====================
 
 Parameters:
@@ -23,9 +39,42 @@ Parameters:
     Type: String
     Description: Email of the second seeded rider.
 
+  SenderEmail:
+    Type: String
+    Description: Address the "order delivered" emails are sent from. SES emails it a verification link on first deploy.
+
+  OpsAlertEmail:
+    Type: String
+    Description: Address that gets an email when work lands in a dead-letter queue.
+
+  VerifyCustomerEmailsInSes:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: While SES is in sandbox it only sends to verified addresses, so new customers are sent an SES verification link at sign-up. Set to false once SES production access is granted.
+
+# ==================== DEFAULTS FOR EVERY FUNCTION ====================
+
+Globals:
+  Function:
+    Runtime: java21                      # AWS's managed Java 21 runtime, built on Amazon Corretto
+    Architectures: [arm64]               # Graviton: about 20% cheaper than x86 for the same work
+    MemorySize: 512
+    Timeout: 15
+    CodeUri: backend                     # one Maven project; SAM builds it once for all functions
+    AutoPublishAlias: live               # SnapStart works on published versions; events call the "live" alias
+    SnapStart:
+      ApplyOn: PublishedVersions         # snapshot of the started JVM, so cold starts take well under a second
+    LoggingConfig:
+      LogFormat: JSON
+      ApplicationLogLevel: INFO
+      SystemLogLevel: WARN
+    Environment:
+      Variables:
+        JAVA_TOOL_OPTIONS: -XX:+TieredCompilation -XX:TieredStopAtLevel=1   # faster start for short functions
+
 Resources:
 
-  # ==================== ORDERS PART (step 1) ====================
+  # ==================== ORDERS PART (step 1 and step 5) ====================
 
   OrdersTable:
     Type: AWS::DynamoDB::Table
@@ -51,9 +100,122 @@ Resources:
               KeyType: RANGE
           Projection:
             ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE        # the saved order is what gets announced (outbox, see OrderPlacedPipe)
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
       DeletionProtectionEnabled: !Ref DeletionProtection
+
+  # POST /orders - a customer places an order.
+  PlaceOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-place-order
+      Description: Saves a new order for the signed-in customer
+      Handler: com.onward.delivery.orders.PlaceOrderHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref PlaceOrderLogs
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt OrdersTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /orders
+            Method: POST
+
+  PlaceOrderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-place-order
+      RetentionInDays: 14
+
+  # GET /orders - a customer lists their own orders, newest first.
+  ListMyOrdersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-list-my-orders
+      Description: Lists the signed-in customer's orders
+      Handler: com.onward.delivery.orders.ListMyOrdersHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref ListMyOrdersLogs
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${OrdersTable.Arn}/index/byCustomer
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /orders
+            Method: GET
+
+  ListMyOrdersLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-list-my-orders
+      RetentionInDays: 14
+
+  # Step 5: OrderDelivered -> this queue -> the order is marked delivered.
+  OrderStatusQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-order-status
+      VisibilityTimeout: 90              # 6 x the function timeout, as AWS recommends
+      MessageRetentionPeriod: 604800     # 7 days: work waits this long for a part that is down
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderStatusDlq.Arn
+        maxReceiveCount: 5
+
+  OrderStatusDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-order-status-dlq
+      MessageRetentionPeriod: 1209600    # 14 days, longer than the queue, so failed work outlives it
+      SqsManagedSseEnabled: true
+
+  MarkOrderDeliveredFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-mark-order-delivered
+      Description: Marks an order delivered when an OrderDelivered event arrives
+      Handler: com.onward.delivery.orders.MarkOrderDeliveredHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref MarkOrderDeliveredLogs
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt OrdersTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OrderStatusQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]   # only failed messages are retried
+
+  MarkOrderDeliveredLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-mark-order-delivered
+      RetentionInDays: 14
 
   # ==================== SIGN-IN (step 1b) ====================
 
@@ -61,6 +223,7 @@ Resources:
     Type: AWS::Cognito::UserPool
     Properties:
       UserPoolName: !Sub onward-${Env}-users
+      UserPoolTier: LITE
       UsernameAttributes: [email]
       AutoVerifiedAttributes: [email]
       AdminCreateUserConfig:
@@ -138,3 +301,943 @@ Resources:
       UserPoolId: !Ref UserPool
       GroupName: !Ref RidersGroup
       Username: !Ref RiderTwo
+
+  # Runs after a customer confirms their email: puts them in "customers"
+  # and (while SES is in sandbox) asks SES to verify their address.
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-post-confirmation
+      Description: Adds self sign-ups to the customers group
+      Handler: com.onward.delivery.signin.PostConfirmationHandler::handleRequest
+      Timeout: 5                         # Cognito waits at most 5 seconds for a trigger
+      LoggingConfig:
+        LogGroup: !Ref PostConfirmationLogs
+      Environment:
+        Variables:
+          CUSTOMERS_GROUP: customers
+          VERIFY_CUSTOMER_EMAILS_IN_SES: !Ref VerifyCustomerEmailsInSes
+      Policies:
+        - Statement:
+            # The pool is not named here on purpose: the pool points at this
+            # function, so pointing back would be a loop CloudFormation cannot
+            # create. The scope is still this account and Region only.
+            - Effect: Allow
+              Action: cognito-idp:AdminAddUserToGroup
+              Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+            - Effect: Allow
+              Action: ses:CreateEmailIdentity
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+      Events:
+        SignUpConfirmed:
+          Type: Cognito
+          Properties:
+            UserPool: !Ref UserPool
+            Trigger: PostConfirmation
+
+  PostConfirmationLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-post-confirmation
+      RetentionInDays: 14
+
+  # ==================== API (the only way the website reaches the backend) ====================
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub onward-${Env}-api
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer   # every route needs a valid sign-in token
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience:
+                - !Ref UserPoolClient
+      CorsConfiguration:
+        AllowOrigins:
+          - !Sub https://main.${FrontendApp.DefaultDomain}   # only our Amplify website
+        AllowHeaders: [Authorization, Content-Type]
+        AllowMethods: [GET, POST, OPTIONS]
+        MaxAge: 3600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50         # caps a runaway client before it runs up the bill
+        ThrottlingRateLimit: 20
+
+  # ==================== EVENTS (how the parts hear about each other) ====================
+
+  EventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub onward-${Env}-events
+
+  # Keeps a copy of every event for 14 days, so missed work can be replayed after an outage.
+  EventArchive:
+    Type: AWS::Events::Archive
+    Properties:
+      ArchiveName: !Sub onward-${Env}-events-archive
+      SourceArn: !GetAtt EventBus.Arn
+      RetentionDays: 14
+
+  # Events that could not be delivered by a pipe or a rule end up here.
+  EventsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-events-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # Outbox: an order is announced only after it is saved, because the
+  # announcement is read from the table's own change stream.
+  OrderPlacedPipe:
+    Type: AWS::Pipes::Pipe
+    Properties:
+      Name: !Sub onward-${Env}-order-placed
+      Description: New orders in the orders table become OrderPlaced events
+      RoleArn: !GetAtt OrderPlacedPipeRole.Arn
+      Source: !GetAtt OrdersTable.StreamArn
+      SourceParameters:
+        DynamoDBStreamParameters:
+          StartingPosition: TRIM_HORIZON   # after an outage, start from the oldest unread change
+          BatchSize: 1
+          MaximumRetryAttempts: 10
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+        FilterCriteria:
+          Filters:
+            - Pattern: '{"eventName": ["INSERT"]}'   # new orders only, not status updates
+      Target: !GetAtt EventBus.Arn
+      TargetParameters:
+        EventBridgeEventBusParameters:
+          Source: onward.orders
+          DetailType: OrderPlaced
+        InputTemplate: >-
+          {"orderId": "<$.dynamodb.NewImage.orderId.S>",
+          "customerId": "<$.dynamodb.NewImage.customerId.S>",
+          "description": "<$.dynamodb.NewImage.description.S>",
+          "deliveryAddress": "<$.dynamodb.NewImage.deliveryAddress.S>",
+          "createdAt": "<$.dynamodb.NewImage.createdAt.S>"}
+
+  OrderPlacedPipeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: pipes.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: read-orders-stream-write-bus
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:ListStreams
+                Resource: !GetAtt OrdersTable.StreamArn
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt EventBus.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt EventsDlq.Arn
+
+  # A delivery changing to DELIVERED becomes an OrderDelivered event, exactly
+  # once per delivery, because only that one change matches the filter.
+  OrderDeliveredPipe:
+    Type: AWS::Pipes::Pipe
+    Properties:
+      Name: !Sub onward-${Env}-order-delivered
+      Description: Deliveries that change to DELIVERED become OrderDelivered events
+      RoleArn: !GetAtt OrderDeliveredPipeRole.Arn
+      Source: !GetAtt DeliveriesTable.StreamArn
+      SourceParameters:
+        DynamoDBStreamParameters:
+          StartingPosition: TRIM_HORIZON
+          BatchSize: 1
+          MaximumRetryAttempts: 10
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+        FilterCriteria:
+          Filters:
+            - Pattern: >-
+                {"eventName": ["MODIFY"],
+                "dynamodb": {"NewImage": {"status": {"S": ["DELIVERED"]}},
+                "OldImage": {"status": {"S": ["AWAITING_PHOTO"]}}}}
+      Target: !GetAtt EventBus.Arn
+      TargetParameters:
+        EventBridgeEventBusParameters:
+          Source: onward.deliveries
+          DetailType: OrderDelivered
+        InputTemplate: >-
+          {"orderId": "<$.dynamodb.NewImage.orderId.S>",
+          "customerId": "<$.dynamodb.NewImage.customerId.S>",
+          "description": "<$.dynamodb.NewImage.description.S>",
+          "riderId": "<$.dynamodb.NewImage.riderId.S>",
+          "photoKey": "<$.dynamodb.NewImage.photoKey.S>",
+          "deliveredAt": "<$.dynamodb.NewImage.deliveredAt.S>"}
+
+  OrderDeliveredPipeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: pipes.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: read-deliveries-stream-write-bus
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:ListStreams
+                Resource: !GetAtt DeliveriesTable.StreamArn
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt EventBus.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt EventsDlq.Arn
+
+  # OrderPlaced goes to two parts: rider alerts and deliveries.
+  OrderPlacedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub onward-${Env}-order-placed
+      Description: Sends every OrderPlaced event to rider alerts and deliveries
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [onward.orders]
+        detail-type: [OrderPlaced]
+      Targets:
+        - Id: rider-alerts
+          Arn: !GetAtt RiderAlertsQueue.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+        - Id: deliveries-intake
+          Arn: !GetAtt DeliveriesIntakeQueue.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+
+  # OrderDelivered goes to two parts: customer alerts and orders.
+  OrderDeliveredRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub onward-${Env}-order-delivered
+      Description: Sends every OrderDelivered event to customer alerts and the orders part
+      EventBusName: !Ref EventBus
+      EventPattern:
+        source: [onward.deliveries]
+        detail-type: [OrderDelivered]
+      Targets:
+        - Id: customer-alerts
+          Arn: !GetAtt CustomerAlertsQueue.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+        - Id: order-status
+          Arn: !GetAtt OrderStatusQueue.Arn
+          DeadLetterConfig:
+            Arn: !GetAtt EventsDlq.Arn
+
+  # Lets each rule write to its own queues (and the events DLQ), nothing else.
+  EventQueuesPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref RiderAlertsQueue
+        - !Ref DeliveriesIntakeQueue
+        - !Ref CustomerAlertsQueue
+        - !Ref OrderStatusQueue
+        - !Ref EventsDlq
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OrderPlacedRuleSends
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource:
+              - !GetAtt RiderAlertsQueue.Arn
+              - !GetAtt DeliveriesIntakeQueue.Arn
+              - !GetAtt EventsDlq.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt OrderPlacedRule.Arn
+          - Sid: OrderDeliveredRuleSends
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource:
+              - !GetAtt CustomerAlertsQueue.Arn
+              - !GetAtt OrderStatusQueue.Arn
+              - !GetAtt EventsDlq.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt OrderDeliveredRule.Arn
+
+  # ==================== RIDER ALERTS PART (step 2) ====================
+
+  # Every rider is subscribed; one publish emails them all.
+  RidersTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub onward-${Env}-rider-alerts
+      KmsMasterKeyId: alias/aws/sns      # messages hold delivery addresses, so they are encrypted at rest
+
+  RiderOneSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref RidersTopic
+      Protocol: email
+      Endpoint: !Ref RiderOneEmail
+
+  RiderTwoSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref RidersTopic
+      Protocol: email
+      Endpoint: !Ref RiderTwoEmail
+
+  # Remembers which orders riders were already told about (idempotency).
+  RiderAlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-rider-alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt         # records delete themselves after 30 days
+        Enabled: true
+      DeletionProtectionEnabled: !Ref DeletionProtection
+
+  RiderAlertsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-rider-alerts
+      VisibilityTimeout: 90
+      MessageRetentionPeriod: 604800
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt RiderAlertsDlq.Arn
+        maxReceiveCount: 5
+
+  RiderAlertsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-rider-alerts-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  RiderAlertFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-rider-alert
+      Description: Emails every rider once per new order
+      Handler: com.onward.delivery.rideralerts.RiderAlertHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref RiderAlertLogs
+      Environment:
+        Variables:
+          RIDERS_TOPIC_ARN: !Ref RidersTopic
+          IDEMPOTENCY_TABLE: !Ref RiderAlertsTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref RidersTopic
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt RiderAlertsTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt RiderAlertsQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  RiderAlertLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-rider-alert
+      RetentionInDays: 14
+
+  # ==================== DELIVERIES PART (step 3) ====================
+
+  # The deliveries part's own copy of each order: what riders see and complete.
+  DeliveriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-deliveries
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: byStatus            # "every delivery still waiting for a photo, oldest first"
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES   # the pipe needs old and new status to spot the change
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: !Ref DeletionProtection
+
+  # OrderPlaced -> this queue -> a delivery is recorded, waiting for a photo.
+  DeliveriesIntakeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-deliveries-intake
+      VisibilityTimeout: 90
+      MessageRetentionPeriod: 604800
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeliveriesIntakeDlq.Arn
+        maxReceiveCount: 5
+
+  DeliveriesIntakeDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-deliveries-intake-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  RecordDeliveryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-record-delivery
+      Description: Records each new order as a delivery waiting for a photo
+      Handler: com.onward.delivery.deliveries.RecordDeliveryHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref RecordDeliveryLogs
+      Environment:
+        Variables:
+          DELIVERIES_TABLE: !Ref DeliveriesTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt DeliveriesTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt DeliveriesIntakeQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  RecordDeliveryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-record-delivery
+      RetentionInDays: 14
+
+  # GET /deliveries - a rider lists deliveries still waiting for a photo.
+  ListOpenDeliveriesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-list-open-deliveries
+      Description: Lists deliveries waiting for a photo, oldest first
+      Handler: com.onward.delivery.deliveries.ListOpenDeliveriesHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref ListOpenDeliveriesLogs
+      Environment:
+        Variables:
+          DELIVERIES_TABLE: !Ref DeliveriesTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${DeliveriesTable.Arn}/index/byStatus
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /deliveries
+            Method: GET
+
+  ListOpenDeliveriesLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-list-open-deliveries
+      RetentionInDays: 14
+
+  # Private bucket for proof-of-delivery photos. Riders upload straight to it
+  # with a short-lived presigned URL; the photo never passes through our code.
+  PhotoBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: PhotoUploadsQueuePolicy   # S3 tests it may write to the queue when the bucket is created
+    DeletionPolicy: Retain               # photos are proof of delivery; deleting the stack keeps them
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub onward-${Env}-delivery-photos-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [PUT]
+            AllowedOrigins:
+              - !Sub https://main.${FrontendApp.DefaultDomain}
+            AllowedHeaders: [Content-Type]
+            MaxAge: 3600
+      LifecycleConfiguration:
+        Rules:
+          - Id: cheaper-storage-after-90-days
+            Status: Enabled
+            Transitions:
+              - StorageClass: GLACIER_IR     # rarely viewed after delivery; same instant access, lower price
+                TransitionInDays: 90
+          - Id: clean-up-failed-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt PhotoUploadsQueue.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: deliveries/
+
+  PhotoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PhotoBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt PhotoBucket.Arn
+              - !Sub ${PhotoBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # S3 -> this queue -> the delivery is marked delivered.
+  PhotoUploadsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-photo-uploads
+      VisibilityTimeout: 90
+      MessageRetentionPeriod: 604800
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt PhotoUploadsDlq.Arn
+        maxReceiveCount: 5
+
+  PhotoUploadsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-photo-uploads-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # Only our photo bucket may write to the queue. The bucket name is spelled
+  # out (not referenced) because the bucket itself depends on this policy.
+  PhotoUploadsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref PhotoUploadsQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PhotoBucketSends
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt PhotoUploadsQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:s3:::onward-${Env}-delivery-photos-${AWS::AccountId}
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # POST /deliveries/{orderId}/photo-upload - gives a rider a 5-minute upload link.
+  CreatePhotoUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-create-photo-upload-url
+      Description: Gives a rider a short-lived link to upload a delivery photo to S3
+      Handler: com.onward.delivery.deliveries.CreatePhotoUploadUrlHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref CreatePhotoUploadUrlLogs
+      Environment:
+        Variables:
+          DELIVERIES_TABLE: !Ref DeliveriesTable
+          PHOTO_BUCKET: !Ref PhotoBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt DeliveriesTable.Arn
+            # The upload link is signed with this permission, so riders can
+            # only ever write under deliveries/.
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub ${PhotoBucket.Arn}/deliveries/*
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /deliveries/{orderId}/photo-upload
+            Method: POST
+
+  CreatePhotoUploadUrlLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-create-photo-upload-url
+      RetentionInDays: 14
+
+  CompleteDeliveryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-complete-delivery
+      Description: Marks a delivery delivered when its photo lands in S3
+      Handler: com.onward.delivery.deliveries.CompleteDeliveryHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref CompleteDeliveryLogs
+      Environment:
+        Variables:
+          DELIVERIES_TABLE: !Ref DeliveriesTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt DeliveriesTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt PhotoUploadsQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  CompleteDeliveryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-complete-delivery
+      RetentionInDays: 14
+
+  # ==================== CUSTOMER ALERTS PART (step 4) ====================
+
+  # The "from" address. SES emails it a verification link on first deploy.
+  SenderIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref SenderEmail
+
+  # Remembers which customers were already told (idempotency).
+  CustomerAlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub onward-${Env}-customer-alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      DeletionProtectionEnabled: !Ref DeletionProtection
+
+  CustomerAlertsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-customer-alerts
+      VisibilityTimeout: 90
+      MessageRetentionPeriod: 604800
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt CustomerAlertsDlq.Arn
+        maxReceiveCount: 5
+
+  CustomerAlertsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub onward-${Env}-customer-alerts-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  CustomerAlertFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub onward-${Env}-customer-alert
+      Description: Emails the customer once when their order is delivered
+      Handler: com.onward.delivery.customeralerts.CustomerAlertHandler::handleRequest
+      LoggingConfig:
+        LogGroup: !Ref CustomerAlertLogs
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+          SENDER_EMAIL: !Ref SenderEmail
+          IDEMPOTENCY_TABLE: !Ref CustomerAlertsTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:ListUsers      # looks up the customer's email by their user ID
+              Resource: !GetAtt UserPool.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref SenderEmail
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt CustomerAlertsTable.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt CustomerAlertsQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig:
+              MaximumConcurrency: 2      # stays under the SES sending rate
+
+  CustomerAlertLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/onward-${Env}-customer-alert
+      RetentionInDays: 14
+
+  # ==================== MONITORING (someone hears when work gets stuck) ====================
+
+  # Not encrypted with the AWS-managed SNS key: CloudWatch alarms cannot
+  # publish to a topic that uses it. The alerts hold no customer data.
+  OpsAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub onward-${Env}-ops-alerts
+
+  OpsAlertsSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref OpsAlertsTopic
+      Protocol: email
+      Endpoint: !Ref OpsAlertEmail
+
+  # One alarm per dead-letter queue: anything landing there needs a look.
+  # (Six alarms stay inside CloudWatch's free 10 alarms per account.)
+  OrderStatusDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-order-status-dlq-not-empty
+      AlarmDescription: Order status updates failed 5 times. Fix the cause, then redrive the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt OrderStatusDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsAlertsTopic]
+
+  RiderAlertsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-rider-alerts-dlq-not-empty
+      AlarmDescription: Rider alerts failed 5 times. Fix the cause, then redrive the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt RiderAlertsDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsAlertsTopic]
+
+  DeliveriesIntakeDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-deliveries-intake-dlq-not-empty
+      AlarmDescription: New deliveries failed to record 5 times. Fix the cause, then redrive the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DeliveriesIntakeDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsAlertsTopic]
+
+  PhotoUploadsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-photo-uploads-dlq-not-empty
+      AlarmDescription: Photo uploads failed to complete a delivery 5 times. Fix the cause, then redrive the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt PhotoUploadsDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsAlertsTopic]
+
+  CustomerAlertsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-customer-alerts-dlq-not-empty
+      AlarmDescription: Customer delivery emails failed 5 times. Fix the cause, then redrive the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt CustomerAlertsDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsAlertsTopic]
+
+  EventsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub onward-${Env}-events-dlq-not-empty
+      AlarmDescription: A pipe or rule could not deliver an event. Check the message, then resend or replay from the archive.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt EventsDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsAlertsTopic]
+
+  # ==================== FRONTEND HOSTING (Amplify) ====================
+
+  # Manual-deploy Amplify app: GitHub Actions uploads the built site, so
+  # Amplify never needs a token to read the repository.
+  FrontendApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Sub onward-${Env}-web
+      Description: Onward delivery website
+      Platform: WEB
+      CustomRules:
+        - Source: /<*>
+          Target: /index.html
+          Status: '404-200'              # single-page app: unknown paths load the app
+
+  FrontendBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt FrontendApp.AppId
+      BranchName: main
+      EnableAutoBuild: false
+
+# ==================== OUTPUTS (read by the frontend workflow) ====================
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the HTTP API
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  UserPoolId:
+    Description: Cognito user pool ID
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito app client ID used by the website
+    Value: !Ref UserPoolClient
+  FrontendAppId:
+    Description: Amplify app the frontend workflow deploys to
+    Value: !GetAtt FrontendApp.AppId
+  FrontendUrl:
+    Description: The website
+    Value: !Sub https://main.${FrontendApp.DefaultDomain}
+  PhotoBucketName:
+    Description: Private bucket holding delivery photos
+    Value: !Ref PhotoBucket
+  EventBusName:
+    Description: Event bus every part publishes to and listens on
+    Value: !Ref EventBus

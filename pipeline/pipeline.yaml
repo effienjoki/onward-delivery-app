@@ -209,6 +209,34 @@ Resources:
                 Action: iam:PassRole
                 Resource: !Ref CloudFormationRoleArn
 
+  # ==================== FRONTEND DEPLOY PERMISSION (for deploy-frontend-test.yml) ====================
+
+  # Adds to the GitHub role (created by sam pipeline bootstrap) the two extra
+  # things the frontend workflow needs: read the app stack's outputs, and
+  # upload a built site to Amplify. Nothing else.
+  GitHubFrontendDeployPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub onward-${Env}-frontend-deploy
+      Roles:
+        - !Select [1, !Split ['/', !Ref GitHubRoleArn]]   # role name from the role ARN
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadAppStackOutputs
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/onward-${Env}-delivery/*
+          - Sid: DeployWebsiteToAmplify
+            Effect: Allow
+            Action:
+              - amplify:CreateDeployment
+              - amplify:StartDeployment
+              - amplify:GetJob
+            Resource:
+              - !Sub arn:${AWS::Partition}:amplify:${AWS::Region}:${AWS::AccountId}:apps/*/branches/main
+              - !Sub arn:${AWS::Partition}:amplify:${AWS::Region}:${AWS::AccountId}:apps/*/branches/main/jobs/*
+
   # ==================== TRIGGER (new source.zip -> start pipeline) ====================
 
   SourceUploadedRule:

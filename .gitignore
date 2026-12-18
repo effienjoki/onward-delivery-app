@@ -4,6 +4,13 @@ target/
 packaged.yaml
 template-config.json
 source.zip
+frontend/dist/
+frontend/node_modules/
+site.zip
+
+# ==================== GENERATED AT DEPLOY TIME ====================
+# Written by the frontend workflow from the stack's outputs.
+frontend/public/config.json
 
 # ==================== EDITOR SETTINGS ====================
 .idea/

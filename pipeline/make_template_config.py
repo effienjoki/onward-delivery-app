@@ -25,9 +25,15 @@ region = config["global"]["parameters"]["region"]
 
 # ==================== CONVERT "Key=Value Key=Value" INTO JSON ====================
 
-# shlex keeps quoted values together: Owner="Effie Njoki" stays one tag.
-parameters = dict(pair.split("=", 1) for pair in shlex.split(deploy["parameter_overrides"]))
-tags = dict(pair.split("=", 1) for pair in shlex.split(deploy["tags"]))
+def pairs(value):
+    """Accepts both forms samconfig.toml allows: one "K=V K=V" string, or a list of "K=V"."""
+    items = value if isinstance(value, list) else shlex.split(value)
+    # shlex keeps quoted values together: Owner="Effie Njoki" stays one tag.
+    return dict(item.split("=", 1) for item in items)
+
+
+parameters = pairs(deploy["parameter_overrides"])
+tags = pairs(deploy["tags"])
 
 with open("template-config.json", "w") as f:
     json.dump({"Parameters": parameters, "Tags": tags}, f, indent=2)

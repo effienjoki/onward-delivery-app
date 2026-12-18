@@ -1,5 +1,9 @@
 version = 0.1
 
+# Values for the template's parameters, one set per environment.
+# The template is the same for both; only these values differ.
+# The pipeline reads them too (pipeline/make_template_config.py).
+
 # ==================== TEST : Ireland (eu-west-1) ====================
 
 [test.global.parameters]
@@ -10,11 +14,22 @@ region = "eu-west-1"
 confirm_changeset = true
 resolve_s3 = true
 s3_prefix = "onward-test-delivery"
-parameter_overrides = "Env=test DeletionProtection=false RiderOneEmail=effie.njoki@amalitech.com RiderTwoEmail=effie.njoki@amalitechtraining.org"
+capabilities = "CAPABILITY_IAM CAPABILITY_AUTO_EXPAND"
+parameter_overrides = [
+  "Env=test",
+  "DeletionProtection=false",
+  "RiderOneEmail=effie.njoki@amalitech.com",
+  "RiderTwoEmail=effie.njoki@amalitechtraining.org",
+  "SenderEmail=effie.njoki@amalitechtraining.org",
+  "OpsAlertEmail=effie.njoki@amalitechtraining.org",
+  "VerifyCustomerEmailsInSes=true",
+]
 tags = "Project=onward Owner=\"Effie Njoki\" Environment=test"
 
 # ==================== PROD : Frankfurt (eu-central-1) ====================
 
+# Prod expects SES production access (requested once per account and Region),
+# so customers are not sent an SES verification link at sign-up.
 [prod.global.parameters]
 stack_name = "onward-prod-delivery"
 region = "eu-central-1"
@@ -23,5 +38,14 @@ region = "eu-central-1"
 confirm_changeset = true
 resolve_s3 = true
 s3_prefix = "onward-prod-delivery"
-parameter_overrides = "Env=prod DeletionProtection=true RiderOneEmail=effie.njoki@amalitech.com RiderTwoEmail=effie.njoki@amalitechtraining.org"
+capabilities = "CAPABILITY_IAM CAPABILITY_AUTO_EXPAND"
+parameter_overrides = [
+  "Env=prod",
+  "DeletionProtection=true",
+  "RiderOneEmail=effie.njoki@amalitech.com",
+  "RiderTwoEmail=effie.njoki@amalitechtraining.org",
+  "SenderEmail=effie.njoki@amalitechtraining.org",
+  "OpsAlertEmail=effie.njoki@amalitechtraining.org",
+  "VerifyCustomerEmailsInSes=false",
+]
 tags = "Project=onward Owner=\"Effie Njoki\" Environment=prod"

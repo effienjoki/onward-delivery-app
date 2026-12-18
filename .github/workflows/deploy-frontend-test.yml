@@ -1,0 +1,103 @@
+name: Deploy frontend to test
+
+# Builds the website and uploads it to the Amplify app the stack created.
+# Amplify never reads the repository, so no GitHub token is needed anywhere.
+#
+# Runs when the website changes, or by hand from the Actions tab (do that
+# once after the first backend deploy, and after any change to the stack's
+# API or sign-in settings).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/deploy-frontend-test.yml'
+  workflow_dispatch:
+
+permissions:
+  id-token: write               # OIDC sign-in to AWS, no stored keys
+  contents: read
+
+concurrency:
+  group: deploy-frontend-test
+  cancel-in-progress: false
+
+env:
+  STACK_NAME: onward-test-delivery
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+
+      # ==================== GET THE CODE AND TOOLS ====================
+
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Read the Region from samconfig.toml
+        run: echo "REGION=$(python3 pipeline/make_template_config.py test)" >> "$GITHUB_ENV"
+
+      - name: Sign in to AWS with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TEST_PIPELINE_ROLE_ARN }}
+          aws-region: ${{ env.REGION }}
+
+      # ==================== SETTINGS FROM THE STACK ====================
+
+      # The site reads config.json at start-up. Writing it from the stack's
+      # outputs means nothing is typed by hand and test/prod use the same code.
+      # These values are public IDs, not secrets.
+      - name: Write config.json from the stack outputs
+        run: |
+          output() {
+            aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+              --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+          }
+          echo "APP_ID=$(output FrontendAppId)" >> "$GITHUB_ENV"
+          jq -n \
+            --arg apiUrl "$(output ApiUrl)" \
+            --arg userPoolId "$(output UserPoolId)" \
+            --arg userPoolClientId "$(output UserPoolClientId)" \
+            '{apiUrl: $apiUrl, userPoolId: $userPoolId, userPoolClientId: $userPoolClientId}' \
+            > frontend/public/config.json
+          cat frontend/public/config.json
+
+      # ==================== BUILD ====================
+
+      - name: Build the site
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      # ==================== DEPLOY TO AMPLIFY ====================
+
+      - name: Upload to Amplify and wait for it to go live
+        run: |
+          (cd frontend/dist && zip -r ../../site.zip .)
+          read -r JOB_ID UPLOAD_URL < <(aws amplify create-deployment \
+            --app-id "$APP_ID" --branch-name main \
+            --query '[jobId, zipUploadUrl]' --output text)
+          curl --fail --silent --show-error --upload-file site.zip "$UPLOAD_URL"
+          aws amplify start-deployment --app-id "$APP_ID" --branch-name main --job-id "$JOB_ID"
+          for attempt in $(seq 1 30); do
+            STATUS=$(aws amplify get-job --app-id "$APP_ID" --branch-name main --job-id "$JOB_ID" \
+              --query 'job.summary.status' --output text)
+            echo "Amplify job $JOB_ID: $STATUS"
+            case "$STATUS" in
+              SUCCEED) exit 0 ;;
+              FAILED|CANCELLED) exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "Timed out waiting for Amplify" && exit 1

@@ -1,13 +1,17 @@
-name: Deploy to test
+name: Deploy backend to test
 
-# Every push to main builds the app and hands it to CodePipeline in AWS.
-# GitHub only builds and uploads. CodePipeline (in AWS) does the deploy.
+# Every push to main tests and builds the backend, then hands it to
+# CodePipeline in AWS. GitHub only builds and uploads; CodePipeline deploys.
+# Website changes are deployed by deploy-frontend-test.yml instead.
 
 on:
   push:
     branches: [main]
     paths-ignore:
       - '**.md'
+      - 'docs/**'
+      - 'frontend/**'
+      - '.github/workflows/deploy-frontend-test.yml'
   workflow_dispatch:            # lets you start it by hand from the Actions tab
 
 permissions:
@@ -33,11 +37,18 @@ jobs:
         with:
           distribution: corretto
           java-version: '21'
+          cache: maven                          # reuses downloaded libraries between runs
+          cache-dependency-path: backend/pom.xml
 
       - name: Set up SAM CLI
         uses: aws-actions/setup-sam@v2
         with:
           use-installer: true
+
+      # ==================== TEST THE BACKEND ====================
+
+      - name: Run the unit tests
+        run: ./backend/mvnw -B -f backend/pom.xml verify
 
       # ==================== READ TEST SETTINGS FROM samconfig.toml ====================
 

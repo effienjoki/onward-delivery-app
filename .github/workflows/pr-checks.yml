@@ -38,3 +38,31 @@ jobs:
 
       - name: Check samconfig.toml converts for the pipeline
         run: python3 pipeline/make_template_config.py test && cat template-config.json
+
+      # ==================== BACKEND ====================
+
+      - name: Set up Java 21 (Amazon Corretto)
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run the backend unit tests
+        run: ./backend/mvnw -B -f backend/pom.xml verify
+
+      # ==================== FRONTEND ====================
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the website
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
