@@ -1041,12 +1041,10 @@ Resources:
             - Effect: Allow
               Action: cognito-idp:ListUsers      # looks up the customer's email by their user ID
               Resource: !GetAtt UserPool.Arn
+            # Sending is allowed from the one verified sender address only.
             - Effect: Allow
               Action: ses:SendEmail
-              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
-              Condition:
-                StringEquals:
-                  ses:FromAddress: !Ref SenderEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
