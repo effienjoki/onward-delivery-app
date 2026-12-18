@@ -50,11 +50,27 @@ Each one shows a requirement from the brief working in the deployed app, and wha
   part marked the customer's orders **Delivered**. The orders part never read the deliveries table:
   it learned about the delivery only through the event.
 
+## ==================== 5. The customer is emailed once per delivery, after a failure ====================
+
+![Customer delivered emails](07-customer-delivered-emails.png)
+
+![Customer delivered email content](08-customer-delivered-email-content.png)
+
+- The OrderDelivered event also reached the customer-alerts queue. That function looked the customer's
+  email up in Cognito by their user ID and sent one email through SES. There was exactly one email per
+  order (Desktop, Phones, laptop), with the order ID, item and delivery time.
+- **This is also a real failure-and-recovery run.** At first SES refused these emails, because the sender
+  address was unverified, and later because the function was still running an old version with the old
+  sender. Each email was retried 5 times, then parked in the dead-letter queue
+  `onward-test-customer-alerts-dlq`. Nothing was lost and no other part was affected: orders, rider
+  alerts and deliveries carried on. After the fix, one redrive
+  (`aws sqs start-message-move-task --source-arn <dlq arn>`) sent the missed emails. The idempotency
+  table (`onward-test-customer-alerts`) records each order once, so each email went out only once.
+- Gmail filed them under Spam: the From address is a gmail.com address sent through SES, which gmail.com's
+  DMARC policy does not authorise. In production, sending from Onward's own domain, verified in SES
+  with DKIM, fixes this.
+
 ## ==================== ALSO CONFIRMED ====================
 
 - Both rider inboxes received "Onward: new order ready for delivery" for each order (SNS topic
   `onward-test-rider-alerts`), proving that every rider is emailed when an order is placed.
-- The customer "delivered" email is sent through SES, which only sends from a verified address while
-  the account is in the SES sandbox. The sender address is waiting for verification, so that email
-  will be sent once verification is complete. The work is not lost meanwhile: it waits in the
-  `onward-test-customer-alerts` queue (or its DLQ), ready to be redriven.

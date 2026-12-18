@@ -10,7 +10,8 @@ failing never stops the rest, and missed work is finished after recovery without
 Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 **Evidence:** screenshots of the deployed app working end to end (customer sign-up and orders, seeded
-rider, photo upload, order delivered), each with what it proves, are in [evidence/](evidence/README.md).
+rider, photo upload, order delivered, customer emailed once after a DLQ redrive), each with what it
+proves, are in [evidence/](evidence/README.md).
 
 ## ==================== LIVE ENVIRONMENT (test) ====================
 

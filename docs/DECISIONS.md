@@ -124,6 +124,9 @@ from `config.json`, written from the stack outputs at deploy time.
 - Every function sets `AutoPublishAliasAllProperties: true`. Without it SAM publishes a new version
   only when the code changes, so a settings-only change (found in testing: a new sender address)
   reached `$LATEST` while the `live` alias that events call kept running the old version.
+- The test sender is a personal Gmail address, so Gmail files the "delivered" email as spam (gmail.com's
+  DMARC policy does not authorise SES to send for it). Prod should send from Onward's own domain,
+  verified in SES with DKIM.
 - SNS email subscriptions must be confirmed by each rider once.
 - A presigned PUT cannot cap file size; the site refuses files over 10 MB and the link lasts 5 minutes.
 - The CloudFormation role from `sam pipeline bootstrap` is broad (it can create anything). It is only
