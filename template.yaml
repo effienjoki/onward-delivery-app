@@ -110,6 +110,7 @@ Resources:
   PlaceOrderFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-place-order
       Description: Saves a new order for the signed-in customer
       Handler: com.onward.delivery.orders.PlaceOrderHandler::handleRequest
@@ -141,6 +142,7 @@ Resources:
   ListMyOrdersFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-list-my-orders
       Description: Lists the signed-in customer's orders
       Handler: com.onward.delivery.orders.ListMyOrdersHandler::handleRequest
@@ -190,6 +192,7 @@ Resources:
   MarkOrderDeliveredFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-mark-order-delivered
       Description: Marks an order delivered when an OrderDelivered event arrives
       Handler: com.onward.delivery.orders.MarkOrderDeliveredHandler::handleRequest
@@ -307,6 +310,7 @@ Resources:
   PostConfirmationFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-post-confirmation
       Description: Adds self sign-ups to the customers group
       Handler: com.onward.delivery.signin.PostConfirmationHandler::handleRequest
@@ -658,6 +662,7 @@ Resources:
   RiderAlertFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-rider-alert
       Description: Emails every rider once per new order
       Handler: com.onward.delivery.rideralerts.RiderAlertHandler::handleRequest
@@ -747,6 +752,7 @@ Resources:
   RecordDeliveryFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-record-delivery
       Description: Records each new order as a delivery waiting for a photo
       Handler: com.onward.delivery.deliveries.RecordDeliveryHandler::handleRequest
@@ -778,6 +784,7 @@ Resources:
   ListOpenDeliveriesFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-list-open-deliveries
       Description: Lists deliveries waiting for a photo, oldest first
       Handler: com.onward.delivery.deliveries.ListOpenDeliveriesHandler::handleRequest
@@ -917,6 +924,7 @@ Resources:
   CreatePhotoUploadUrlFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-create-photo-upload-url
       Description: Gives a rider a short-lived link to upload a delivery photo to S3
       Handler: com.onward.delivery.deliveries.CreatePhotoUploadUrlHandler::handleRequest
@@ -953,6 +961,7 @@ Resources:
   CompleteDeliveryFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-complete-delivery
       Description: Marks a delivery delivered when its photo lands in S3
       Handler: com.onward.delivery.deliveries.CompleteDeliveryHandler::handleRequest
@@ -1026,6 +1035,7 @@ Resources:
   CustomerAlertFunction:
     Type: AWS::Serverless::Function
     Properties:
+      AutoPublishAliasAllProperties: true   # new version when a setting changes too, so "live" never runs stale settings
       FunctionName: !Sub onward-${Env}-customer-alert
       Description: Emails the customer once when their order is delivered
       Handler: com.onward.delivery.customeralerts.CustomerAlertHandler::handleRequest
@@ -1041,12 +1051,14 @@ Resources:
             - Effect: Allow
               Action: cognito-idp:ListUsers      # looks up the customer's email by their user ID
               Resource: !GetAtt UserPool.Arn
-            # In the SES sandbox, AWS checks SendEmail against the sender's identity AND every
-            # recipient's identity, so the sender alone is not enough. Scoped to identities in this
-            # account and Region; the From address is fixed by the SENDER_EMAIL setting in code.
+            # Sending only with the configured sender as the From address. identity/* because in the
+            # SES sandbox the recipient's verified identity is checked as well as the sender's.
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+              Condition:
+                StringEquals:
+                  ses:FromAddress: !Ref SenderEmail
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
