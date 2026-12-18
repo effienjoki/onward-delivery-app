@@ -7,13 +7,10 @@ uploading a photo straight to private S3. The customer is emailed once when it i
 Each part keeps its own data and hears about the others only through events, so one part
 failing never stops the rest, and missed work is finished after recovery without duplicates.
 
-Design decisions and the reasons for them are in [docs/DECISIONS.md](docs/DECISIONS.md).
-
-**Discovery report:** [docs/DISCOVERY.md](docs/DISCOVERY.md) (also as a Word file from the template:
-[docs/Discovery_Report_Week6_Effie_Njoki.docx](docs/Discovery_Report_Week6_Effie_Njoki.docx)). It compares
-a server-based and a serverless event driven approach, lists every component with the options rejected,
-traces a message from order to customer email including failures, and maps each stakeholder requirement
-to the design.
+**Discovery report and design decisions:** [docs/DISCOVERY.md](docs/DISCOVERY.md). It compares a
+server-based and a serverless event driven approach, lists every component with the options rejected,
+traces a message from order to customer email including failures, maps each stakeholder requirement
+to the design, and ends with every design decision and the reason for it.
 
 **Architecture diagrams:** 14 draw.io diagrams, one per flow, linked to each other, each with an
 "Open in draw.io" link: [docs/architecture/](docs/architecture/README.md). Start with
